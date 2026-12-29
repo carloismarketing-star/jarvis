@@ -1,0 +1,308 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#02080C">
+<link rel="icon" href="icon-192.png">
+<link rel="manifest" href="manifest.json">
+<title>J.A.R.V.I.S</title>
+<style>
+  :root { --cian: #7fe7ff; --azul: #1e90ff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; background: #02080C; color: var(--cian);
+               font-family: Consolas, "Courier New", monospace; overflow: hidden; }
+  header { display: flex; justify-content: space-between; align-items: center;
+           padding: calc(env(safe-area-inset-top) + 10px) 16px 6px; }
+  h1 { margin: 0; font-size: 22px; letter-spacing: 3px; }
+  #luces { font-size: 11px; opacity: .8; }
+  #reloj { font-size: 16px; text-align: right; }
+  canvas { display: block; width: 100%; height: 42vh; }
+  #texto { text-align: center; font-size: 15px; font-weight: bold; min-height: 22px; margin-top: 4px; }
+  #registro { margin: 8px 12px; height: 26vh; overflow-y: auto; font-size: 13px; line-height: 1.5;
+              border: 1px solid rgba(30,144,255,.5); background: rgba(30,144,255,.08);
+              border-radius: 8px; padding: 8px; }
+  footer { position: fixed; bottom: 0; left: 0; right: 0; display: flex; justify-content: space-around;
+           align-items: center; padding: 10px 0 calc(env(safe-area-inset-bottom) + 10px);
+           background: #02080C; border-top: 1px solid rgba(30,144,255,.4); }
+  button { font: inherit; color: var(--cian); background: rgba(30,144,255,.12);
+           border: 1px solid var(--azul); border-radius: 50%; width: 58px; height: 58px; font-size: 18px; }
+  #mic.activo { background: rgba(255,179,0,.25); border-color: #ffb300; color: #ffb300; }
+</style>
+</head>
+<body>
+<header>
+  <h1>J.A.R.V.I.S</h1>
+  <div><div id="reloj"></div><div id="luces"></div></div>
+</header>
+<canvas id="nucleo"></canvas>
+<div id="texto">En espera</div>
+<div id="registro"></div>
+<footer>
+  <button id="ayuda" title="Ayuda">?</button>
+  <button id="mic" title="Micrófono">🎤</button>
+  <button id="estado" title="Estado">⚙</button>
+</footer>
+<script>
+"use strict";
+const CIUDAD = "Santiago";
+const SITIOS = { youtube: "https://www.youtube.com", google: "https://www.google.com",
+  gmail: "https://mail.google.com", whatsapp: "https://web.whatsapp.com" };
+const RUTINAS = { "modo trabajo": ["https://mail.google.com", "https://www.google.com"],
+  "modo descanso": ["https://www.youtube.com"] };
+const ACTIVADOR = /\b(?:j|y|h|g|ch)ar[vb]i[sz]?\b/;
+const AFIRMAR = ["si", "sip", "claro", "confirmar"];
+const AYUDA = "Di Jarvis y luego una orden: hora, fecha, abre YouTube, activa modo trabajo, " +
+  "busca en internet algo, quién es alguien, clima, anota algo, mis tareas, tarea hecha algo, " +
+  "avísame en 10 minutos algo, estado, activa internet, desactiva internet, borra tareas, salir.";
+
+const $ = id => document.getElementById(id);
+const simple = t => t.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").trim();
+const guardado = (clave, defecto) => JSON.parse(localStorage.getItem(clave) ?? JSON.stringify(defecto));
+const guardar = (clave, valor) => localStorage.setItem(clave, JSON.stringify(valor));
+
+let internet = guardado("internet", false);
+let tareas = guardado("tareas", []);
+let memoria = guardado("memoria", {});
+let pendiente = null, atentoHasta = 0, escuchando = false, rec = null;
+let estadoActual = "IDLE", fase = 0;
+const COLORES = { IDLE: "30,144,255", LISTENING: "255,179,0", PROCESSING: "255,61,61", ERROR: "255,61,61" };
+
+// ---- Voz de salida ----
+function decir(texto) {
+  $("registro").innerHTML += `<div>J.A.R.V.I.S: ${texto}</div>`;
+  $("registro").scrollTop = 1e6;
+  $("texto").textContent = texto.slice(0, 60);
+  if (!("speechSynthesis" in window)) return;
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(texto);
+  u.lang = "es-ES"; u.rate = 1.05;
+  const voz = speechSynthesis.getVoices().find(v => v.lang.startsWith("es"));
+  if (voz) u.voice = voz;
+  speechSynthesis.speak(u);
+}
+
+// ---- Escucha ----
+function estado(nombre, texto) {
+  estadoActual = nombre;
+  if (texto) $("texto").textContent = texto;
+}
+
+function iniciarEscucha() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) { decir("Este navegador no tiene reconocimiento de voz. Usa Chrome."); return; }
+  rec = new SR();
+  rec.lang = "es-ES"; rec.continuous = true; rec.interimResults = false;
+  rec.onresult = e => {
+    const texto = e.results[e.results.length - 1][0].transcript;
+    if (!speechSynthesis.speaking) procesar(texto);
+  };
+  rec.onend = () => { if (escuchando) setTimeout(() => { try { rec.start(); } catch (_) {} }, 300); };
+  rec.onerror = e => {
+    if (e.error === "not-allowed") { detener(); decir("Permite el micrófono en el navegador."); }
+  };
+  escuchando = true;
+  $("mic").classList.add("activo");
+  rec.start();
+  estado("LISTENING", "Escuchando");
+}
+
+function detener() {
+  escuchando = false;
+  $("mic").classList.remove("activo");
+  if (rec) rec.stop();
+  estado("IDLE", "En espera");
+}
+
+// ---- Órdenes ----
+function procesar(frase) {
+  $("registro").innerHTML += `<div>Tú: ${frase}</div>`;
+  let o = simple(frase).replace(/[,.?!]/g, " ").replace(/\s+/g, " ").trim();
+  if (!o) return;
+  if (pendiente) { return resolver(o); }
+  const m = o.match(ACTIVADOR);
+  if (m) {
+    o = o.slice(m.index + m[0].length).trim();
+    if (!o) { atentoHasta = Date.now() + 15000; return decir("Dime, señor."); }
+  } else if (Date.now() > atentoHasta) return;
+  atentoHasta = Date.now() + 15000;
+  ejecutar(o);
+}
+
+function resolver(o) {
+  const { tipo, dato } = pendiente;
+  pendiente = null;
+  if (tipo === "aprender") { memoria[dato] = o; guardar("memoria", memoria); return decir("Aprendido, señor."); }
+  if (tipo === "permiso") {
+    if (AFIRMAR.includes(o)) { window.open("https://www.google.com/search?q=" + encodeURIComponent(dato), "_blank");
+      return decir("Búsqueda abierta."); }
+    return decir("Búsqueda cancelada.");
+  }
+  if (AFIRMAR.includes(o)) return dato();
+  decir("Cancelado.");
+}
+
+function confirmar(aviso, accion) { pendiente = { tipo: "accion", dato: accion }; decir(`${aviso} Di confirmar.`); }
+function sinPermiso() { return !internet && (decir("Necesito permiso de internet. Di activa internet."), true); }
+
+async function wiki(tema) {
+  if (!tema) return decir("¿Sobre qué tema?");
+  if (sinPermiso()) return;
+  try {
+    const r = await fetch("https://es.wikipedia.org/api/rest_v1/page/summary/" + encodeURIComponent(tema.replace(/ /g, "_")));
+    const j = await r.json();
+    decir(j.extract ? j.extract.slice(0, 400) : "No encontré resultados.");
+  } catch { decir("No pude conectarme a Wikipedia."); }
+}
+
+async function clima() {
+  if (sinPermiso()) return;
+  try {
+    const r = await fetch(`https://wttr.in/${encodeURIComponent(CIUDAD)}?format=3`);
+    decir((await r.text()).trim());
+  } catch { decir("No pude consultar el clima."); }
+}
+
+function abrirAvisos(rutas) { rutas.forEach(u => window.open(u, "_blank")); }
+
+function ejecutar(o) {
+  if (["salir", "adios", "apaga"].includes(o)) { decir("Hasta luego, señor."); return detener(); }
+  if (o === "ayuda") return decir(AYUDA);
+  if (o === "activa internet") return confirmar("Esto permite búsquedas, clima y Wikipedia.", () => {
+    internet = true; guardar("internet", true); return "Internet activado."; });
+  if (o === "desactiva internet") { internet = false; guardar("internet", false); return decir("Internet desactivado."); }
+  if (memoria[o]) return decir(memoria[o]);
+  if (o.split(" ").includes("hora")) return decir("Son las " + new Date().toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit" }));
+  if (o.split(" ").includes("fecha")) return decir("Hoy es " + new Date().toLocaleDateString("es-CL"));
+  if (o === "estado") {
+    const mem = performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) : null;
+    return navigator.getBattery
+      ? navigator.getBattery().then(b => decir(`Batería ${Math.round(b.level * 100)} por ciento${b.charging ? ", cargando" : ""}.`))
+      : decir("No puedo leer la batería." + (mem ? ` Memoria de la app ${mem} megas.` : ""));
+  }
+  if (o === "clima") return clima();
+  if (/^(quien es|que es) /.test(o)) return wiki(o.replace(/^(quien es|que es) /, ""));
+  if (o.startsWith("busca en internet")) {
+    if (sinPermiso()) return;
+    const consulta = o.slice("busca en internet".length).trim();
+    if (!consulta) return decir("¿Qué desea buscar?");
+    pendiente = { tipo: "permiso", dato: consulta };
+    return decir("¿Autoriza una búsqueda en internet? Diga sí o no.");
+  }
+  if (o.startsWith("abre ") || o.startsWith("activa ")) {
+    const nombre = o.split(" ").slice(1).join(" ");
+    if (RUTINAS[nombre]) { if (sinPermiso()) return; abrirAvisos(RUTINAS[nombre]); return decir(`Activando ${nombre}.`); }
+    if (SITIOS[nombre]) { if (sinPermiso()) return; window.open(SITIOS[nombre], "_blank"); return decir(`Abriendo ${nombre}.`); }
+    return decir(`No tengo ${nombre} en mi lista.`);
+  }
+  if (o.startsWith("anota ")) { tareas.push(o.slice(6)); guardar("tareas", tareas); return decir("Anotado: " + o.slice(6)); }
+  if (o === "mis tareas") return decir(tareas.length ? "Tienes: " + tareas.slice(0, 5).join(", ") : "No tienes tareas.");
+  if (o.startsWith("tarea hecha ")) {
+    const i = tareas.findIndex(t => simple(t).includes(o.slice(12)));
+    if (i < 0) return decir("No encontré esa tarea.");
+    tareas.splice(i, 1); guardar("tareas", tareas); return decir("Tarea terminada.");
+  }
+  if (o === "borra tareas") return confirmar("Borro todas las tareas.", () => {
+    tareas = []; guardar("tareas", tareas); return "Tareas borradas."; });
+  const av = o.match(/^avisa(?:me)? en (\d+) (minuto|segundo)s? (.+)$/);
+  if (av) {
+    const seg = Number(av[1]) * (av[2] === "minuto" ? 60 : 1);
+    setTimeout(() => decir("Recordatorio: " + av[3]), seg * 1000);
+    return decir(`Te aviso en ${av[1]} ${av[2]}s.`);
+  }
+  pendiente = { tipo: "aprender", dato: o };
+  decir("No lo sé todavía. ¿Qué debo responder?");
+}
+
+// ---- Botones ----
+$("mic").onclick = () => { if (!escuchando) { iniciarEscucha(); } else { detener(); } };
+$("ayuda").onclick = () => decir(AYUDA);
+$("estado").onclick = () => ejecutar("estado");
+$("luces").textContent = "";
+function refrescarLuces() {
+  $("luces").textContent = `INTERNET ${internet ? "ON" : "OFF"} · ${tareas.length} tareas`;
+}
+setInterval(() => {
+  $("reloj").textContent = new Date().toLocaleTimeString("es-CL", { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  refrescarLuces();
+}, 1000);
+
+// ---- Núcleo animado ----
+const canvas = $("nucleo"), ctx = canvas.getContext("2d");
+function ajustar() {
+  const dpr = devicePixelRatio || 1;
+  canvas.width = canvas.clientWidth * dpr; canvas.height = canvas.clientHeight * dpr;
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+addEventListener("resize", ajustar); ajustar();
+
+function dibujar() {
+  const w = canvas.clientWidth, h = canvas.clientHeight, cx = w / 2, cy = h / 2;
+  const R = Math.min(w, h) / 2 * 0.9;
+  const activo = estadoActual === "LISTENING" || estadoActual === "PROCESSING";
+  const vel = activo ? 2.6 : 1.0;
+  const nivel = activo ? 0.5 + 0.5 * Math.abs(Math.sin(fase * 3.1) * Math.cos(fase * 1.7)) : 0.25;
+  const color = COLORES[estadoActual] || COLORES.IDLE;
+  ctx.clearRect(0, 0, w, h);
+  ctx.save(); ctx.translate(cx, cy);
+  const glow = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
+  glow.addColorStop(0, `rgba(${color},0.35)`); glow.addColorStop(1, `rgba(${color},0)`);
+  ctx.fillStyle = glow; ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.fill();
+  ctx.fillStyle = `rgba(120,255,240,0.6)`;
+  for (let i = 0; i < 140; i++) {
+    const a = i * 2.39996 + fase * 0.5 * vel;
+    const r = R * (0.62 + 0.1 * Math.sin(i * 0.7 + fase * 2 * vel) * nivel + (i % 5) * 0.01);
+    ctx.beginPath(); ctx.arc(r * Math.cos(a), r * Math.sin(a), 1.2, 0, Math.PI * 2); ctx.fill();
+  }
+  for (let i = 0; i < 16; i++) {
+    const brillo = 0.35 + 0.65 * Math.abs(Math.sin(fase * 4 * vel + i * 0.6)) * nivel;
+    ctx.save(); ctx.rotate((i * 22.5 + fase * 6) * Math.PI / 180);
+    ctx.fillStyle = `rgba(25,170,200,${brillo})`;
+    ctx.fillRect(R * 0.42, -R * 0.05, R * 0.14, R * 0.1);
+    ctx.restore();
+  }
+  const nucleo = R * 0.3;
+  const fondo = ctx.createRadialGradient(0, 0, 0, 0, 0, nucleo);
+  fondo.addColorStop(0, "rgba(60,220,210,0.6)"); fondo.addColorStop(1, "rgba(0,60,70,0.25)");
+  ctx.fillStyle = fondo; ctx.beginPath(); ctx.arc(0, 0, nucleo, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "rgba(220,255,250,0.85)"; ctx.lineWidth = 0.9;
+  const ry = fase * 0.8 * vel, rx = 0.35;
+  const punto = (lat, lon) => {
+    let x = Math.cos(lat) * Math.sin(lon), y = Math.sin(lat), z = Math.cos(lat) * Math.cos(lon);
+    [x, z] = [x * Math.cos(ry) + z * Math.sin(ry), -x * Math.sin(ry) + z * Math.cos(ry)];
+    [y, z] = [y * Math.cos(rx) - z * Math.sin(rx), y * Math.sin(rx) + z * Math.cos(rx)];
+    return { x: x * nucleo, y: y * nucleo, z };
+  };
+  const trazar = pts => {
+    for (let i = 1; i < pts.length; i++) {
+      const a = pts[i - 1], b = pts[i];
+      if ((a.z + b.z) / 2 > -0.2) {
+        ctx.globalAlpha = 0.25 + 0.75 * Math.max((a.z + b.z) / 2, 0);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+    }
+  };
+  for (let k = 0; k < 8; k++) {
+    const lon = k * Math.PI / 8, pts = [];
+    for (let j = 0; j <= 18; j++) pts.push(punto(-Math.PI / 2 + j * Math.PI / 18, lon));
+    trazar(pts);
+  }
+  for (const g of [-60, -30, 0, 30, 60]) {
+    const pts = [];
+    for (let j = 0; j <= 36; j++) pts.push(punto(g * Math.PI / 180, j * Math.PI * 2 / 36));
+    trazar(pts);
+  }
+  ctx.globalAlpha = 1;
+  ctx.strokeStyle = "rgba(255,255,255,0.95)"; ctx.lineWidth = 2;
+  ctx.beginPath(); ctx.arc(0, 0, nucleo, 0, Math.PI * 2); ctx.stroke();
+  ctx.restore();
+}
+
+function cuadro() { fase += 0.03; dibujar(); requestAnimationFrame(cuadro); }
+requestAnimationFrame(cuadro);
+refrescarLuces();
+decir("Sistema en línea. Toca el micrófono para empezar.");
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("sw.js");
+</script>
+</body>
+</html>

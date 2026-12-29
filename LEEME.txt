@@ -1,0 +1,17 @@
+PASOS (en Android Studio, proyecto nuevo "Empty Views Activity", paquete com.example.jarvis, Kotlin, minSdk 24)
+
+1. Borra MainActivity.kt.
+2. Copia los archivos de esta carpeta a sus lugares:
+   - app/src/main/java/com/example/jarvis/  -> HomeActivity.kt, WakeService.kt, AppsAdapter.kt, VozBridge.kt (reemplaza el anterior)
+   - app/src/main/res/layout/               -> activity_home.xml, dialog_apps.xml, item_app.xml
+   - app/src/main/assets/                   -> index.html
+   - app/src/main/AndroidManifest.xml       -> reemplaza el archivo completo
+3. Agrega las dependencias de app/build.gradle.kts.AGREGAR.txt y pulsa "Sync Now".
+4. Descarga la voz offline: https://alphacephei.com/vosk/models/vosk-model-small-es-0.42.zip
+   Descomprímela y copia su contenido (las carpetas am, conf, graph, etc.) dentro de
+   app/src/main/assets/model-es/   (créala tú). Pesa unos 40 MB.
+5. Build > Build APK(s). Instala app-debug.apk en el Motorola.
+6. Abre JARVIS, acepta micrófono y notificaciones.
+7. Para usarlo como pantalla de inicio: Ajustes > Apps > Apps predeterminadas > App de inicio > JARVIS.
+8. Para que la batería no se agote: Ajustes > Batería > JARVIS > "Sin restricciones".
+   Dentro de JARVIS, la notificación tiene el botón "Desactivar". Se vuelve a activar al abrir JARVIS.
